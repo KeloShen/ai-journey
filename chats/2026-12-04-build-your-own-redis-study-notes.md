@@ -1,0 +1,729 @@
+---
+title: Building my own Redis from scratch with an AI tutor (42 Q&As, networking & Linux basics)
+title_zh: 和 AI 导师一起从零手写 Redis（42 条问答，网络与 Linux 系统编程基础）
+title_de: Mit einem KI-Tutor ein eigenes Redis bauen (42 Fragen, Netzwerk & Linux-Grundlagen)
+date: 2026-12-04
+tool: Codex
+topics: [Redis, Computer networking, Linux system programming, C, Sockets]
+---
+
+> **About this log** · I'm building my own Redis in C/C++ from scratch, following the book *Build Your Own Redis with C/C++*, to relearn computer networking, data structures and Linux system programming by doing. I started with no C or kernel background, so I set up the AI as a tutor with strict rules in an `AGENTS.md` file: explain the intuition first, then give the shortest code that compiles on Ubuntu; guide me with questions instead of handing out answers; and log every question, where I got stuck and the conclusion into one notebook. The notes below are that notebook from 3–4 December 2026 (chapters 1–4 and 9 so far, plus C and Linux prerequisites), unedited (in Chinese).
+
+# myRedis 学习笔记
+
+> 这是本项目的【唯一复习主入口】。学习笔记、问答记录、费曼记录、错题本，全部写在这一个文件里。
+
+## 目录 / 课程地图
+
+教材：《Build Your Own Redis with C/C++》（`references/`，共 14 章）。**页数为书内页码。**
+
+| 章 | 主题 | 书页 | 核心内容 | 状态 |
+|----|------|------|----------|------|
+| 01 | Introduction | 1 | Redis 是什么、为什么从零写、分层与序列化概览 | ⬜ |
+| 02 | Socket Programming | 3 | TCP 字节流、网络分层、socket 原语 | 🔲 |
+| 03 | TCP Server and Client | 8 | 建 TCP server / client、socket API | 🔲 |
+| 04 | Request-Response Protocol | 18 | 解析协议、read/write 语义 | ⬜ |
+| 05 | Concurrent IO Models | 26 | 线程 vs 事件、非阻塞 IO、就绪 API | ⬜ |
+| 06 | Event Loop | 31 | 事件循环、非阻塞应用、缓冲、流水线 | ⬜ |
+| 07 | Key-Value Server | 47 | 消息格式、get/set/del 请求 | ⬜ |
+| 08 | Hashtables | 51 | 哈希表、侵入式数据结构、可扩容哈希表 | ⬜ |
+| 09 | Data Serialization | 66 | 序列化格式 | ⬜ |
+| 10 | Balanced Binary Tree | 72 | 二叉树、AVL 树 | ⬜ |
+| 11 | Sorted Set | 86 | 有序集合、范围/排名查询 | ⬜ |
+| 12 | Timer and Timeout | 99 | 定时器、syscall 超时 | ⬜ |
+| 13 | Cache Expiration with TTL | 106 | TTL、堆 | ⬜ |
+| 14 | Thread Pool | 115 | 多线程、互斥/条件变量、pthread | ⬜ |
+
+> 状态图例：⬜ 未学 · 🔲 学习中 · ✅ 已学完（学完/复习完一个章节就更新这里）
+
+---
+
+## 一、学习笔记（按章节）
+
+（每学完一章，在此按 Ch01、Ch02… 分小节记录：概念、系统调用、数据结构、关键代码。）
+
+---
+
+## 二、问答记录
+
+（用户回复 `record` 或确认后，问答按章节归档在这里。每条含：时间戳、原始问题、卡点、讲解过程、结论、关联章节。）
+
+---
+
+### Ch01 · Introduction（前置知识）
+
+#### 2026-12-04 17:29 —— 动态数组：`MyString` 为什么是 dynamic array（书页 1~2）
+
+- **原始问题**：教材说「不需要会 C++，但要懂动态数组」，并给出 `struct MyString { char *data; size_t length; size_t capacity; };`，用户问「这个是 dynamic array？为啥」。
+- **用户卡在哪**：不清楚三个字段各管什么，也不知道「动态」体现在哪。
+- **讲解过程**：
+  1. 问题：C 普通数组 `char buf[16]` 长度编译时写死；Redis 收到的字符串长度事先未知 → 需要运行时能变长的数组。
+  2. 三个字段（停车场类比）：`data` = 堆上内存的地址（停车场位置）；`capacity` = 总车位；`length` = 已停几辆。
+     ```
+     data ──► [ h | e | l | l | o | _ | _ | _ ]   length=5, capacity=8
+     ```
+  3. 「动态」在于 length 与 capacity **分开记**：没满就直接写、`length++`；满了就 申请约 2 倍新内存 → 复制旧数据 → 释放旧内存 → 更新 `data`/`capacity`（用 `malloc`/`realloc`）。
+  4. 用户回答两个追问：
+     - 「没有 capacity 会怎样？」用户答：会一直 ++ 覆盖别的数据 → ✅ 这是 **buffer overflow**。补另一半：正确的程序没 capacity 只能假设「已满」，**每追加 1 字节都要 realloc + 复制全部**。所以 capacity 两个作用：**安全（不越界）+ 性能（有空位就不用重新申请）**。
+     - 「为什么翻倍而不是 +1？」用户答：+1 效率低 → ✅。量化：+1 策略总复制量 1+2+…+n ≈ **n²/2（O(n²)）**；翻倍只在 1,2,4,8… 时复制，总量 ≈ **2n**，摊到每次是 **均摊 O(1)**。代价：最多浪费约一半空间（空间换时间）。
+  5. 验证代码（每次扩容打印一行）：
+     ```c
+     void append(struct MyString *s, char c) {
+         if (s->length == s->capacity) {
+             size_t newcap = s->capacity ? s->capacity * 2 : 1;
+             s->data = realloc(s->data, newcap);   // 真实代码要检查 NULL
+             printf("grow: %zu -> %zu\n", s->capacity, newcap);
+             s->capacity = newcap;
+         }
+         s->data[s->length++] = c;
+     }
+     ```
+     `gcc -Wall -g -o dynarr dynarr.c && ./dynarr`；追加 1000 次 → 扩容 11 次（1→2→…→1024），最终 capacity=1024。
+- **结论**：动态数组 = 堆内存指针 + 已用长度 + 总容量；满了翻倍扩容，追加均摊 O(1)。
+- **关联**：Ch01（书页 1~2）；后面 Ch06 的读写缓冲区、Ch08 哈希表扩容都是同一思路。
+
+---
+
+### Ch02 · Socket Programming（TCP 字节流）
+
+#### 2026-12-03 —— TCP 字节流与协议（书页 3）
+
+- **原始问题**：用户发来教材截图（标题 *The TCP byte stream and protocols*），问「他想表达什么」。
+- **上下文 / 卡点**：用户零基础，第一次接触「TCP 传的是字节流、不是消息」的概念，脑子里默认是「发一条收一条」的画面。
+- **讲解过程**：
+  1. 核心一句话：**TCP 传输的不是一条条消息，而是一根连续的字节流；「什么是消息」要由应用层协议自己定义规则去切分。**
+  2. 类比：**寄信**（一封一封、边界清楚）vs **水管**（连续的水，看不出原来几杯的分界）。TCP 只保证「顺序不乱、内容不丢」，不保证「write 几次就 read 到几次」。
+  3. 三个要点：①「消息」是人为概念，不是 TCP 给的；②谁管边界？应用层协议（如 Redis 用 `\r\n` 结尾）；③切分比想象难，尤其事件循环里——非阻塞 `read` 可能只拿到半条消息，要自己缓冲、攒够再处理。
+  4. 最小例子：长度前缀协议，连发 `"hi"`（`00 00 00 02 h i`）+ `"hello"`（`00 00 00 05 h e l l o`），对方一次 `read` 可能只拿到第二条的一半 `... 05 h e`，剩下的还在路上。
+- **结论**：TCP 给的是流不是消息；切消息的活得自己干，还得做好「一次只收到半条」的准备。
+- **关联**：Ch02 §Socket primitives（书页 3）；为 Ch06 事件循环「缓冲 / 粘包处理」埋伏笔。
+
+#### 2026-12-03 —— 协议分层与数据流向（书页 3「Layers of protocols」）
+
+- **原始问题**：用户粘贴教材 *Layers of protocols* 段落，问「这是什么意思呢」。
+- **讲解过程**：
+  1. 核心：协议分层，每层把上一层整段内容当 payload、加自己的 header，发送从上往下包、接收从下往上拆。
+  2. 类比：**寄快递层层套娃**（东西→纸箱→大箱→货车）。
+  3. 现实链条：Ethernet 装 IP，IP 装 TCP/UDP，TCP/UDP 装应用层协议。
+  4. 按功能分层：应用层(业务) / 传输层(端口+可靠) / 网络层(IP地址+路由) / 链路层(MAC+本地搬运)。
+  5. 分层好处：解耦、可替换（wifi 换网线，上层不变）。
+  6. 与前面串联：TCP 是字节流（传输层）、切消息+序列化（应用层）——三者各就各位。
+- **结论**：协议分层 = 层层套娃；传输层给字节流，应用层负责对象变字节 + 切消息。
+
+- **追问 1（关键澄清）**：用户问「为什么？最开始不是物理层的数据吗？然后往上层一层层叠加 payload，拆包反着拆？」——把物理层当成了数据起点。
+  - 纠正：**物理层不是数据起点，是「马路 / 运输工具」**；数据出生在**应用层**（你的程序）。图里「物理层画在最底下」只是「离硬件最近」的画法约定，不代表数据从那里出发。
+  - 类比：打电话——先有你「说的话」，才有电磁波载体；写信——先有信，才有马路。
+  - 正确两条流程：**发送 = 上→下逐层加 header（包装）**；**接收 = 下→上逐层去 header（拆包）**（拆包方向用户理解对了）。
+- **追问 2（自检）**：考用户「PING 命令最先被谁打包」。用户答「应用层先变字节 → TCP 加 payload → IP 加头」——顺序对，但「TCP 加 payload」措辞不准。
+  - 精确：**payload 是上一层传下来的，不是本层加的；每层只加自己的 header。**
+  - 口诀：**「payload 是上一层的货，header 是本层的标签。」**
+
+#### 2026-12-03 —— 为什么 IP 是「包」、TCP 把包拼成流（书页 3~4「The layer of small, discrete messages (IP)」）
+
+- **原始问题**：用户粘贴教材段落（无额外文字，意图是让我讲解）。
+- **讲解过程**：
+  1. 核心：底层硬件内存小，存不下整个大文件，只能处理小包（IP packet）；把包拼回完整数据由上层 TCP 提供。
+  2. 类比：**搬家**（家具拆成一件件运，到了再摆回原位）；**寄厚书**（拆信封编号，按号拼回）。
+  3. **store-and-forward**：路由器「存了再转发」，内存只够存一个包，所以数据天生切包。
+  4. 完整三层画面：包(IP) → 流(TCP) → 消息(应用层)，中间发生**两次拼装**（TCP 拼包成流、应用层切流成消息）。
+- **结论**：底层搬小包，TCP 拼成流，应用层切消息——「包→流→消息」三级各归各层。
+
+#### 2026-12-03 —— TCP/IP 模型 vs 功能三层；UDP = IP + port（书页 3~4）
+
+- **原始问题**：用户粘贴教材段落并问「他的意思是 UDP 其实跟 TCP 不是一个层次的？UDP 只是有 port，但没有 retransmission 和 ordered？」
+- **用户卡在哪**：把「结构上同一层」和「功能上更高」两件事混成一个「层次」问题。
+- **讲解过程**：
+  1. 用户理解对的部分：**UDP = IP + port，没有重传（retransmission）、没有有序（ordered）。** ✅
+  2. 精确修正：教材区分两种视角——**结构视角**（按 header 封装）TCP/UDP 同一层（都坐 IP 上、都叫传输层）；**功能视角**（按 3 needs）TCP 功能更高、UDP 只是「带端口的包」。
+  3. 功能高度图：消息(应用层) / 流(TCP) / 端口(UDP) / 包(IP)。
+  4. **port 是干嘛的**：IP 地址找到「哪台机器」，端口号找到「机器上的哪个程序」。
+  5. **UDP 为什么存在**：视频/直播/游戏求低延迟，一个画面丢包重传反而更糟，UDP 的「轻」是优点。
+- **结论**：结构上 TCP/UDP 同一层；功能上 TCP 更高（重传 + 有序 + 拼流），UDP 只是「IP + 端口」。
+
+#### 2026-12-03 —— 以太网 / MAC：为什么不用管、VPN 里可以没有（书页 3~4）
+
+- **原始问题**：用户粘贴教材段落并连问：这是什么意思？所以我不用管 MAC？「may not even exist in VPNs」啥意思？正常传输不都要转物理层→光猫→ISP？这层不用管是因为他们做好了吗？
+- **讲解过程**：
+  1. 直接回答：写 socket 程序的你，只碰 IP + 端口，MAC/以太网由**网卡硬件 + 内核网络栈 + 交换机**代劳。
+  2. **MAC 和 IP 的区别（关键）**：MAC 是「邻居门牌号」，只认本地一跳、**每跳都换**；IP 是「最终收件地址」，**端到端不变**。
+  3. 光猫/ISP 链路：MAC/以太网每一跳都在用，但只解决「隔壁这一跳」，每跳重封装，程序不碰。
+  4. VPN 里「may not even exist」：VPN 造虚拟网卡，数据不变成真以太网帧，而是加密封进隧道——link layer **可替换**（网线/wifi/VPN 隧道）。
+- **结论**：MAC 只负责本地一跳且每跳重来，不用你管；IP 端到端；VPN 里 link layer 换成隧道——分层的「可替换」。
+
+#### 2026-12-03 —— packet-based 与逐跳的关系；VPN 隧道内外两层
+
+- **原始问题**：①「MAC 每跳都换」就是「lowest layer is packet-based」的原因吗？②VPN 里数据封成 packet 后，下面就不用封成真的 frame 了？
+- **讲解过程**：
+  1. 厘清两个不同维度：**packet-based = 传输单位**（离散小包，因 store-and-forward 存不下整个文件）；**MAC 每跳换 = 地址作用范围**（本地 vs 端到端）。同源（底层逐跳/逐段）但不同维度。
+  2. 统一真相：**底层「一跳一跳、一段一段」→ 离散包；高层 TCP「端到端、整条」→ 连续流。**
+  3. VPN 隧道：**内外两层 IP**。内层 IP 包被当 payload 塞进外层 IP/UDP 包，所以**内层省掉以太网帧**；但**外层仍正常走以太网/物理层**。
+- **结论**：packet-based 与「每跳换」同源不同维度；VPN 内层省以太网帧、外层仍走物理层（套娃套套娃）。
+
+#### 2026-12-03 —— socket / handle / fd 概念（书页 3~8「socket primitives」）
+
+- **原始问题**：用户粘贴教材段落（socket 是 handle、handle 是不透明整数、fd 是 Linux 的叫法），并一路追问 fd 到底是什么。
+- **讲解过程**：
+  1. handle = 指代「跨 API 边界的东西」的**不透明整数**（号码牌）。类比：存包处号码牌、Twitter handle。
+  2. fd（file descriptor）= handle 在 Linux 的叫法，就是个整数；名字带 file 纯属历史遗留，跟文件无关、每个进程独立一套。
+  3. socket = 一种特殊的 handle，专指网络连接 / 监听端点；名字跟墙上插座无关。
+- **结论**：handle = 号码牌（不透明整数）；Linux 上叫 fd；socket 是专指网络连接的 fd。拿着号码办事，别碰资源本身。
+
+#### 2026-12-03 —— fd 到底指代什么（fd 表 → 打开描述 → 资源）
+
+- **原始问题**：fd 指代的是设备？程序？进程？资源？——用户逐个排除，最后落到「资源 + 状态」。
+- **讲解过程**：
+  1. fd 是一个**索引号**，指向「进程自己的 fd 表」的一格；那一格指向内核里的 **open file description（打开描述）**；打开描述再指向**底层资源**（文件 / 终端 / socket / 管道）。
+  2. 打开描述里装的是「指向哪个资源 + 状态（读到哪 pos、什么模式 flags）」。
+  3. **状态是「每次打开」独立的**：同一个文件开两次，两个 fd 各自有独立的 pos（demo：fd1 读两次、fd2 从头读）。
+  4. 「everything is a file」的 file 指**资源**层（终端 / socket / 管道都被当文件用），**不是**指「打开描述」这个记账结构——尽管内核源码里它恰好叫 `struct file`。
+- **结论**：fd（数字）→ 进程 fd 表 → 打开描述（哪个资源 + 状态）→ 底层资源；fd 指代的是「被打开的资源及其打开状态」。
+
+#### 2026-12-04 17:29 —— 「socket」一词的三个意思；socket 是函数还是 syscall
+
+- **原始问题**：①为什么 `socket` 既在 man 第 2 章又在第 7 章？②socket 是函数还是 syscall？「On Linux, all socket API methods are syscalls」怎么理解？socket 有很多 API 方法？③「socket 这个东西」指的是 handle 吗？Socket API 是 handle 内部能用的函数吗？
+- **用户卡在哪**：「socket」同时指三样东西，混在一起；另外带着面向对象的直觉，以为函数「长在」socket 对象身上。
+- **讲解过程**：
+  1. **三个意思**：
+     | 意思 | 是什么 | 电话类比 |
+     |---|---|---|
+     | ① socket 这个东西 | 内核里的通信对象 | 电话机 |
+     | ② `socket()` 调用 | 创建 ① 的系统调用 | 去营业厅申请电话 |
+     | ③ Socket API | 操作 ① 的一整套调用 | 申请、装号码、等来电、接听、说话、挂断 |
+  2. **man 同名不同页**：`socket(2)` 讲 ②（怎么调用），`socket(7)` 讲 ①（机制、选项）。同类例子：`read(1)` vs `read(2)`、`printf(1)` vs `printf(3)`。
+  3. **函数还是 syscall？两个都是**：C 代码里的 `socket()` 是 glibc 提供的函数，但它几乎只把参数原样递给内核 → 触发 `socket` 系统调用。对比 `printf`：先在用户态做大量格式化，可能再调 `write` → 所以在第 3 章。syscall = 程序请内核做事的门（银行柜台类比：你进不了金库，只能在柜台填单让柜员办）。
+     - 验证：`strace ./sock 2>&1 | grep socket` → 看到 `socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3`。
+  4. **「all socket API methods are syscalls」**：③ 这一整套（`socket` `bind` `listen` `accept` `connect` `read`/`write` `close`）在 Linux 上**每个都直接对应一个系统调用**，都在 `man 2` 查。
+     ```
+     Server:  socket → bind → listen → accept → read/write → close
+     Client:  socket → connect ─────────────────► write/read → close
+     ```
+  5. **socket 对象 vs handle（存衣处类比）**：外套（socket 对象，在内核）你碰不到，手里只有号码牌（fd，一个 int，如 3）。handle/fd **不是** socket 本身，是指向它的编号。用 `ls -l /proc/<pid>/fd` 可以看到 `3 -> socket:[123456]`。
+  6. **Socket API 不是对象的方法**：C 没有「对象里的方法」，fd 只是 int、里面什么都没有；函数独立存在，**把 fd 当第一个参数传进去**指明操作哪个 socket：Python `s.bind(addr)` ⇔ C `bind(fd, addr)`。
+  7. 号码牌是通用的：文件、键盘、屏幕都是 fd，`read`/`write`/`close` 都能用（一切皆文件）；0/1/2 已被占用，所以新 socket 拿到 **3**。
+  8. 用户最终总结（✅ 正确）：「`socket()` 在内核创建对象并返回 fd 指向它，这个对象就是 socket；**对 socket 这个资源对象的各种操作就是 Socket API**」。补充：这些操作都是 syscall，通过 fd 指明对象，**真正干活的是内核**。这套「资源 + 号码牌 + 一组操作」的模式在 Linux 到处都是（文件 open/read/write、epoll、线程）。
+- **结论**：socket = 内核对象；fd = 号码牌；Socket API = 一组 syscall，传 fd 请内核操作 socket。
+- **关联**：Ch02 §2.3 Socket primitives（书页 5 附近）；Ch03。
+
+#### 2026-12-04 17:29 —— socket 在哪一层？payload 怎么看？
+
+- **原始问题**：socket 指向的资源能不能看看里面有什么？它处于哪个 layer？是不是已经把 IP 以上的内容都作为 payload 了？
+- **用户卡在哪**：把「payload」理解反了方向，以为 socket 看到的是「IP 以上全部内容」。
+- **讲解过程**：
+  1. **socket 对象里有什么**：状态（LISTEN/ESTAB…）、本地/对方地址、接收缓冲区（来了还没 read 的）、发送缓冲区（write 了还没发完/没被确认的）、accept 队列（仅监听 socket）、TCP 内部状态（序号、窗口、RTT、重传计时器）。内核源码里是 `struct socket` → `struct sock` → `struct tcp_sock`。
+  2. **从外面看**：`ls -l /proc/$(pgrep -n srv)/fd`（fd → `socket:[inode]`）；`ss -tnie`（状态、地址、Recv-Q/Send-Q、rtt、cwnd）。
+  3. **在哪一层**：socket 正好在**应用层和传输层的交界线**上，是内核给程序开的门；对象里存的主要是传输层（TCP）状态，IP/链路层由更下层的内核代码负责。
+     ```
+     应用层：你的程序          用户态
+     ─────── socket ───────   ← read/write 在这里交接
+     TCP / IP / 链路层         内核态
+     ```
+  4. **payload 是相对的**：每层把上一层交下来的东西整个当 payload，再加自己的头。发送时层层加头，接收时层层剥头。**站在 socket 看，你 write/read 的只有纯应用数据**，所有头部都被内核藏起来 → 这就是「TCP 给你字节流」。
+  5. 验证：`sudo tcpdump -i lo -nn -X port 1234` 能看到 IP 头 + TCP 头 + `hello`，而 server `read` 只拿到 `hello\n`。
+- **结论**：socket 在应用层/传输层交界；它给你的只有纯应用字节流，头部全由内核加/剥。
+- **关联**：Ch02（书页 3~5，分层与字节流）；引出 Ch04「字节流没有边界，怎么切消息」。
+
+#### 2026-12-04 17:29 —— `socket()` 的 domain 和 type：TCP 还是 UDP
+
+- **原始问题**：①看 `man 2 socket` 里 `SOCK_STREAM`/`SOCK_DGRAM`，问「是不是用这个参数选 TCP 还是 UDP」。②「感觉 socket 像在传输层，但 domain 具体指什么？IPv4 不是网络层的设置吗？」
+- **用户卡在哪**：认为 socket 在传输层，就不该设置网络层的东西。
+- **讲解过程**：
+  1. 基本对：`AF_INET + SOCK_STREAM` → TCP，`AF_INET + SOCK_DGRAM` → UDP；第三个参数 0 = 让内核选默认（也可写 `IPPROTO_TCP`/`IPPROTO_UDP`）。
+  2. 精确：type 选的是**通信语义**，协议由 **domain + type 一起**决定。反例：`AF_UNIX + SOCK_STREAM` 是本机进程间字节流，不经网络、不是 TCP。
+  3. 手册词汇：STREAM = sequenced（有序）、reliable（丢了重传）、two-way（双向）、connection-based（要先建连接）、byte streams（无消息边界）；DGRAM = connectionless、unreliable、有最大长度的**完整消息**（自带边界）。
+  4. **domain = address family（`AF_` = Address Family）**：这个 socket 在哪个网络世界、地址长什么样：`AF_INET`（IPv4 + 端口）、`AF_INET6`、`AF_UNIX`（文件路径）。
+  5. **为什么要设网络层**：socket 是**整套协议栈的入口**，创建时一次性选好下面整条路：domain 选网络层，type 选传输语义。邮局类比：domain = 走哪套邮政系统（决定地址怎么写），type = 挂号信还是明信片。
+  6. 直接原因是**地址格式**：`bind`/`connect` 要传地址，`sockaddr_in`/`sockaddr_in6`/`sockaddr_un` 结构完全不同；所以 `srv.c` 里 `AF_INET` 出现两次（`socket()` 和 `addr.sin_family`），且 `sockaddr_in` 同时装 IP（网络层）+ 端口（传输层），本来就跨两层。
+- **结论**：socket 位于传输层之上、是协议栈入口；domain 选网络层/地址格式，type 选传输语义，两者合起来决定协议。
+- **关联**：Ch02（书页 3~5）、Ch03 `socket()`；思考题：UDP 有边界为什么 Redis 还用 TCP（unreliable + 有最大长度）。
+
+#### 2026-12-04 17:29 —— 读 `ip(7)`：数字是什么、IP 要不要单独 socket
+
+- **原始问题**：粘贴 `man 7 ip`，问「这是讲什么的，里面用各种数字指代，不知道指什么。IP 需要单独的 socket 吗？那三行 tcp/udp/raw_socket 只是例子？」
+- **讲解过程**：
+  1. 这页是第 7 章概念页：Linux 的 IPv4 实现、`AF_INET` socket 能干什么（往下是 IP 层选项）。**写 Redis 不需要读懂**。
+  2. **三种数字**：
+     - `RFC 791/1122/1112` = 互联网官方规范文档编号（IPv4 规范 / 主机要求 / 多播）。
+     - `level 2 multicasting` = RFC 1112 定义的**支持等级**（能发也能收），**不是网络第 2 层**。
+     - `socket(2)`、`tcp(7)`、`raw(7)` = man 章节号，`名字(N)` 就是 `man N 名字`。
+  3. **IP 不需要单独 socket**：TCP socket 下面已经自动是 IP；文中 "IP socket" 是所有 `AF_INET` socket 的统称。
+  4. 三行是例子：STREAM=TCP（Redis 用）、DGRAM=UDP、`SOCK_RAW`=跳过 TCP/UDP 自己构造 IP 之上的内容（如 `ping` 发 ICMP），需 root，很少用。
+  5. 「protocol is the IP protocol in the IP header」：**IP 头里有个协议号字段**，告诉接收方内核 payload 交给谁（TCP=6、UDP=17、ICMP=1）。`socket()` 第三个参数就是它，0 = 内核自选。验证：`grep -wE 'tcp|udp|icmp' /etc/protocols`。
+- **结论**：`名字(N)` = man 章节；RFC = 标准编号；IP 不用单独开 socket；第三个参数 = IP 头里的协议号。
+- **关联**：超出教材，属 Linux 网络编程参考；与 Ch02 分层、Ch03 `socket()` 相关。
+
+---
+
+### Ch03 · TCP Server and Client（TCP 服务器与客户端）
+
+#### 2026-12-04 —— 监听 socket vs 连接 socket（书页 8）
+
+- **原始问题**：用户粘贴教材段落（无额外文字，意图是讲解）。
+- **讲解过程**：
+  1. 两种 socket 句柄：**监听 socket**（代表端口、等客）vs **连接 socket**（代表某条具体连接、对话）。
+  2. 电话总机类比：socket()=买电话机、bind()=分配号码、listen()=等来电、accept()=接听得专线。
+  3. 两个 fd：`lfd`（监听，一个，一直开）vs `cfd`（连接，每客户一个，accept 取出来）。
+  4. 为什么分两种：接客 vs 服务；区分多个客户（每客户独立 fd）。
+- **结论**：监听 socket 等客（bind/listen/accept），连接 socket 服务（read/write）；一个监听 fd + 每客户一个连接 fd。
+
+#### 2026-12-04 —— 监听指「端口」、连接指「具体连接」（四元组）
+
+- **原始问题**：用户总结「一个指向 port，一个指向 tcp 连接这个资源」。
+- **讲解过程**：
+  1. 肯定方向对；精确：port 是号码不是资源，**监听 socket 代表「端口上的监听状态」**（无对方），**连接 socket 代表「已建立连接」**（有具体对方）。
+  2. TCP 连接 = **四元组**（本地 IP:端口 + 对方 IP:端口）；监听 socket 缺「对方」一半，连接 socket 四元组齐全。
+  3. 四元组解释了一台服务器为何能服务成千上万客户（每个客户四元组不同 → 独立连接）。
+- **结论**：监听 socket = 端口上的监听状态；连接 socket = 四元组齐全的具体连接。
+
+#### 2026-12-04 17:29 —— bind 为什么在 listen 前；listen vs accept；队列里放的是什么
+
+- **原始问题**：思考题「为什么 bind 要在 listen 前？listen 和 accept 区别？」用户答：①不管哪种 socket 都要绑地址，不然 listen 没意义；②一个只需要自己的地址，一个需要两个地址。并追问：server 要建 listening socket 还是 connection socket？后又问：「客户端打进来」是什么意思？「把连接放进队列」是指 connection socket 吗？（觉得太抽象）
+- **用户卡在哪**：把 listen/accept 两个**操作**和两种 **socket** 混在一起；对「打进来」「排队」没有具体画面。
+- **讲解过程**：
+  1. 第 1 题 ✅。补充：不 bind 直接 listen 不会报错，内核随机分配端口，但客户端不知道号码 → 没意义。
+  2. **server 两种 socket 都要**：`socket/bind/listen` 得到 `lfd`（总机）；`accept(lfd)` **返回一个新 fd** `cfd`（专线）。
+  3. 用户第 2 题的答案其实描述的是**两种 socket**：listening socket 只有自己的地址、只有一个；connection socket 有两端地址、每个客户端一个。
+  4. **「打进来」**：客户端调用 `connect(fd, 127.0.0.1:1234)` → 客户端内核发 TCP 包给服务器。
+  5. **完整时间线**：
+     ```
+     客户端 connect ── 包1 ──► 服务器内核找到 bind 在 1234 的 lfd
+                  ◄── 包2 ──  回复
+                  ── 包3 ──►  连接建立 ✅ → 创建新的 socket 对象（connection socket，含两端地址）
+                              放进 lfd 的 accept 队列（此时没有 fd）
+     服务器程序 accept(lfd) → 从队列取一个，分配 fd（如 4）→ read/write(4)
+     ```
+     - 三次握手**完全由内核完成**，程序不用写代码；
+     - **队列里放的就是 connection socket（内核对象），只是还没有 fd**；`accept` = 取出一个 + 分配 fd。
+     - 餐厅类比：客人已进门坐下（连接建好），还没桌号；accept = 发桌号，服务员（程序）才知道去哪桌。
+  6. 实验设计：`srv.c` 在 listen 后 `sleep(30)` 不 accept，用两个 `nc` 连 → `ss -tn` 显示 ESTAB（证明连接与 accept 无关），`ss -tnl` 的 LISTEN 行 `Recv-Q` = 队列里等待 accept 的连接数。
+  7. 最小 server（打印 lfd 和每次 accept 的 cfd）：
+     ```c
+     int lfd = socket(AF_INET, SOCK_STREAM, 0);
+     struct sockaddr_in addr = {0};
+     addr.sin_family = AF_INET;
+     addr.sin_port = htons(1234);
+     addr.sin_addr.s_addr = htonl(INADDR_ANY);
+     bind(lfd, (struct sockaddr *)&addr, sizeof(addr));
+     listen(lfd, 16);
+     while (1) {
+         int cfd = accept(lfd, NULL, NULL);   // 没人连就卡住等
+         printf("accepted fd = %d\n", cfd);   // 有 close(cfd) 所以每次都是 4
+         write(cfd, "hello\n", 6);
+         close(cfd);
+     }
+     ```
+     测试：`./srv` + 另一终端 `nc 127.0.0.1 1234`。
+- **结论**：listen = 把 socket 变成总机，内核自动握手并把建好的连接（connection socket，无 fd）排进队列；accept = 从队列取一个并分配新 fd。
+- **关联**：Ch02 §2.3、Ch03（书页 8~）。
+
+#### 2026-12-04 17:29 —— Step 2：`setsockopt` 与 `SO_REUSEADDR`（TIME_WAIT）
+
+- **原始问题**：粘贴教材 *Step 2: Set socket options*（`setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &val, sizeof(val))`）。追问：setsockopt 有许多选项、SO_REUSEADDR 只是其一？`man 2 setsockopt` 里 level 那段是什么意思、为什么分不同 level？举例有哪些选项、各有什么效果？你说的这些是 level 还是 optname？最后请总结这个函数干什么。
+- **用户卡在哪**：分不清 level 和 optname；不理解为什么要分层指定选项。
+- **讲解过程**：
+  1. **澄清书里「socket 还没真正创建」**：`socket()` 后内核对象已存在，但是空白的；`setsockopt`/`bind` 只是往上填配置，`listen`/`connect` 后才开始工作。
+  2. **五个参数**：`fd`（哪个 socket）、`level`（哪一层）、`optname`（那层的哪个选项）、`&val`（值的地址）、`sizeof(val)`（值多大）。传地址+大小是因为不同选项值类型不同（int、结构体），C 没有「什么类型都接」的参数。
+  3. **SO_REUSEADDR**：TCP 连接关闭后，**先主动关闭的一方**进入 `TIME_WAIT`（Linux 60 秒），防止网络上迟到的旧包被误当成新连接的数据（电话号码回收要空置一段时间）。期间重新 bind 同端口会报 `Address already in use`。设为 1 → 允许 bind；**必须在 bind 之前**；它不会删掉 TIME_WAIT。
+     - 复现：srv 发完 hello 主动 close → `ss -tan | grep 1234` 看到 TIME-WAIT（在 server 这边）→ Ctrl+C 后马上重启报错 → 加 setsockopt 后不再报错。
+  4. **为什么分 level**：每一层在内核里是独立的一块代码，各管各的设置；level 告诉内核交给哪层处理。level 填 `SOL_SOCKET`（socket 通用层）或**协议号**（`IPPROTO_TCP`=6，来自 `/etc/protocols`，`getprotoent(3)` 读它）。公司部门类比：「哪个部门的几号表」。
+  5. **编号会重复，所以 level + optname 才唯一**：
+     | 编号 | `SOL_SOCKET` | `IPPROTO_TCP` | `IPPROTO_IP` |
+     |---|---|---|---|
+     | 1 | `SO_DEBUG` | `TCP_NODELAY` | `IP_TOS` |
+     | 2 | `SO_REUSEADDR` | `TCP_MAXSEG` | `IP_TTL` |
+  6. **常见选项**（表头是 level，表内是 optname；前缀 `SO_`→`SOL_SOCKET`，`TCP_`→`IPPROTO_TCP`，`IP_`→`IPPROTO_IP`）：
+     - `SOL_SOCKET`：`SO_REUSEADDR`（重启立刻 bind）、`SO_RCVBUF`/`SO_SNDBUF`（缓冲区大小）、`SO_KEEPALIVE`（空闲时探测对方是否还活着）、`SO_RCVTIMEO`（read 超时）、`SO_LINGER`（close 时没发完的数据怎么办）。
+     - `IPPROTO_TCP`：`TCP_NODELAY`（关掉 Nagle 攒包，小数据立刻发）、`TCP_CORK`（相反，攒满再发）、`TCP_KEEPIDLE`（空闲多久开始探测，默认 2 小时）。
+     - `IPPROTO_IP`：`IP_TOS`（优先级 / QoS）、`IP_TTL`（最多经过几个路由器，traceroute 靠它）。
+     - 真实 Redis 用：`SO_REUSEADDR`、`TCP_NODELAY`、`SO_KEEPALIVE` + `TCP_KEEPIDLE`（配置项 `tcp-keepalive`）。**本书只用 `SO_REUSEADDR`**。
+  7. 查全部选项：`man 7 socket` / `man 7 tcp` / `man 7 ip`（这就是第 7 章的用处）；读当前值用 `getsockopt(fd, level, name, &val, &len)`（`len` 也传地址，内核写回实际大小）。
+  8. **总结**：`setsockopt` 用来调整 socket 的行为——把一个配置值交给内核，由指定层的代码处理；一般在 `socket()` 之后、`bind()`/`listen()` 之前调用：
+     ```
+     socket → setsockopt → bind → listen → accept → ...
+     ```
+- **结论**：`setsockopt` = 修改 socket 配置的窗口；level（哪一层）+ optname（那层哪个选项）唯一确定选项；写 Redis 只需 `SO_REUSEADDR=1`，解决重启时 TIME_WAIT 导致的 `Address already in use`。
+- **关联**：Ch03 Step 2（书页 9~10）；思考题：`TCP_NODELAY` 对 Redis 一问一答有什么意义（Nagle 攒包增加延迟）。
+
+#### 2026-12-04 18:19 —— Side note：字节序（Endian-ness）与 `htons`/`htonl`
+
+- **原始问题**：看教材 *Side note: Endian-ness* 截图，问：①意思是存储的编码和 CPU 解析的编码可能不一样，所以要转换？②现在大多数 CPU 都是 little-endian？③「Endian conversion is symmetric, you convert between 2 endians, not from one to the other」什么意思？这些函数不就是单向的（little 变 big）吗？后来总结：「CPU 默认 little，网络信息都是 big，所以都需要转换」。
+- **用户卡在哪**：①把「同一台机器内部」也当成需要转换；②以为 `htonl` 是「little→big」的单向操作；③以为「网络上的所有数据」都是 big-endian。
+- **讲解过程**：
+  1. **概念**：little-endian = 低位字节放前面；big-endian = 高位字节放前面（= **network byte order**）。`0x01020304` 在 LE 内存里是 `04 03 02 01`，BE 是 `01 02 03 04`。
+  2. **什么时候需要转换**：同一台机器内部永远不用转（CPU 自己写自己读，叫 host order）；**数据离开本机、进入一个规定了字节序的格式时才转**（发网络、写文件、填 `sockaddr`）。类比：家里日期随便写，填国际表格要统一格式。
+  3. x86、ARM（手机、Mac M 系列、大部分服务器）实际运行时都是 LE。查看：`lscpu | grep -i endian`。
+  4. **对称**：字节反转做两次 = 原样（`ABCD → DCBA → ABCD`），所以 LE→BE 和 BE→LE 是**同一个操作**。函数含义是「**host order ↔ network order**」：LE 机器上就是一次反转，BE 机器上什么都不做。`htonl` 和 `ntohl` 算的完全一样，两个名字只是表达意图（发出去 / 收进来），方便读代码。
+  5. **容易绕晕**：`htonl(0x01020304)` 的数值是 `0x04030201`，作为数字看「是错的」，但它在内存里的字节正好是 `01 02 03 04`（BE 顺序）→ 结果是用来原样交给网络的，不是用来计算的。
+  6. 验证代码：
+     ```c
+     void dump(const char *name, uint32_t v) {
+         unsigned char *p = (unsigned char *)&v;   // 把整数当 4 个字节看
+         printf("%-16s = 0x%08x   内存: %02x %02x %02x %02x\n", name, v, p[0], p[1], p[2], p[3]);
+     }
+     // dump(x) / dump(htonl(x)) / dump(ntohl(htonl(x))) / dump(htonl(htonl(x)))  → 后两行都回到原样
+     ```
+  7. **和 `srv.c` 连起来**：1234 = `0x04D2`，网络要 `04 D2`，LE 内存是 `D2 04`。去掉 `htons` → 内核按 BE 读成 `0xD204` = **53764**，server 实际监听在 53764，`nc ... 1234` 连不上（用 `ss -tnl` 验证）。
+  8. **用户总结的精确版**：不是「网络信息都是 big」，而是**协议头部里的整数字段**（端口、IP 地址，即 `sin_port`/`sin_addr`）规定 BE：
+     | 情况 | 要不要转 |
+     |---|---|
+     | `sin_port`、`sin_addr` | ✅ 内核直接放进 TCP/IP 头 |
+     | 字符串 / 单字节 | ❌ 1 个字节没有顺序问题 |
+     | 自己 write 出去的 payload 里的整数 | 由自己的协议决定（书 Ch04 的长度字段直接 `memcpy`，相当于选了 LE） |
+     - 只有多字节整数（`uint16_t`/`uint32_t`/`uint64_t`）才有字节序问题；即使 CPU 是 LE，填端口也照写 `htons`（BE 机器上它什么都不做，保证可移植）。
+- **结论**：字节序只在「多字节整数离开本机、进入规定了顺序的格式」时才需要转换；网络头部字段用 BE，所以端口/IP 要 `htons`/`htonl`；转换是对称的字节反转，`hton*` ≡ `ntoh*`。
+- **关联**：Ch03 Side note: Endian-ness（书页 10 附近）；与 Ch09 序列化、附录「位运算 `>>` `<<`」相关。思考题：`htonl(INADDR_ANY)` 去掉 `htonl` 会出错吗（0 反转还是 0）。
+
+#### 2026-12-04 18:19 —— Step 4：为什么说「listen 之后 socket 才真正创建」
+
+- **原始问题**：教材 *Step 4: Listen* 说 "All the previous steps are just passing parameters. The socket is actually created after `listen()`"，用户问：之前 `socket()` 不是已经在内核创建好资源了吗？这不算建立吗？
+- **用户卡在哪**：书的说法和之前「`socket()` 创建内核对象」的结论看起来矛盾。
+- **讲解过程**：
+  1. 两种说法都对，「socket」指的不一样：
+     | 时刻 | 内核状态 | 客户端能连上吗 |
+     |---|---|---|
+     | `socket()` 后 | 对象**已存在**、有 fd，但是空白的 | ❌ |
+     | `setsockopt`/`bind` 后 | 填好选项和地址 | ❌ |
+     | `listen()` 后 | 状态变 **LISTEN**，登记到「有人在这个端口等连接」的列表，分配 accept 队列 | ✅ |
+  2. 书的意思：**能接受连接、作为 server 工作的 socket**到 `listen()` 才成立。电话类比：买电话机（socket）→ 分配号码（bind）→ **开通线路**（listen），开通前拨号只会听到空号。
+  3. 补充修正书的简化：`bind` 不完全只是传参数，它会**占住端口**（别人再 bind 会失败），但 listen 前客户端仍连不上。
+  4. 实验 `stage.c`：bind 后 `sleep(20)`（阶段 1），listen 后再 `sleep(20)`（阶段 2，不 accept）。每个阶段跑 `ls -l /proc/$(pgrep -n stage)/fd`（对象是否存在）、`ss -tnl | grep 1234`（是否在监听）、`nc -v 127.0.0.1 1234`（能否连上）。预期：阶段 1 有 `socket:[...]` 但 ss 看不到、nc 被拒绝；阶段 2 三者都有/能连上（没 accept 也能连上，因为握手是内核做的）。
+- **结论**：`socket()` 创建的是对象；`listen()` 让它变成真正能接客的 listening socket。
+- **关联**：Ch03 Step 4（书页 11 附近）。
+
+#### 2026-12-04 18:19 —— backlog 参数与「accept 不是瓶颈」
+
+- **原始问题**：教材 `listen(fd, SOMAXCONN)`，"The 2nd argument is the size of the queue. SOMAXCONN is 4096 on Linux. This argument does not matter because accept() is not a bottleneck." 用户问：啥意思？为什么 accept 不是瓶颈？为什么要特意说明？
+- **讲解过程**：
+  1. 第二个参数叫 **backlog** = accept 队列最大长度（握手已完成、等 accept 取走的连接最多排几个）。`SOMAXCONN` = 系统允许的最大值（Linux 4096）。`if (rv) die(...)`：成功返回 0，失败 -1。
+  2. **为什么不是瓶颈**：队列只有在「连接进来比 accept 取走更快」时才会排满；`accept` 只是取一个、分配 fd，几微秒；主循环一有新连接就 accept（Ch06 事件循环）→ 队列几乎总是空的。真正慢的是 accept **之后**的读请求、处理、写回复。餐厅类比：领位员 1 秒领一位，慢的是厨房，门口排队区设多大无所谓。
+  3. **为什么特意说明（避坑）**：
+     - 误解 1：backlog = 最多同时服务多少客户端 ❌。已被 accept 的连接不在队列里，backlog=16 照样能服务几千个客户端。
+     - 误解 2：这是需要认真调的性能参数 ❌。老教程常写 `listen(fd, 5)` 并大讲这个数，书的意思是直接用 `SOMAXCONN`。
+  4. 观察：`ss -tnl` 的 LISTEN 行，`Recv-Q` = 队列现在排几个，`Send-Q` = backlog；上限 `cat /proc/sys/net/core/somaxconn`。实验：`listen(fd, 2)` + 不 accept + 开 5 个 nc，看 Recv-Q 涨到几、多出来的 nc 表现如何。
+- **结论**：backlog 只限制「还没被 accept 的连接」数量；accept 极快，队列很少排长，用 `SOMAXCONN` 即可。
+- **关联**：Ch03 Step 4（书页 11 附近）；Ch06 事件循环。
+
+#### 2026-12-04 18:19 —— 大图景：现在建的是什么 socket？为什么要 accept？listening socket 有什么用？
+
+- **原始问题**：讲完 backlog 后用户说「没理解。我们现在在建立什么 socket？为什么要 accept？listening socket 是用来干什么」；接着问「所以 listening socket 就是一个没啥用的，依靠它建立 connection socket 而已？」
+- **用户卡在哪**：缺少整体画面，Step 1~5 各自是什么、两种 socket 的分工没串起来；进一步低估了 listening socket 的作用。
+- **讲解过程**：
+  1. **目标与两个需求**：写一个 server 让很多客户端连 → ①客户端要知道去哪找（固定地址 `127.0.0.1:1234`）；②要同时和很多客户端说话、不能搞混 → 每个客户端一条自己的通道。两个需求分别由两种 socket 满足。
+  2. **餐厅类比**：
+     | | listening socket | connection socket |
+     |---|---|---|
+     | 比喻 | 大门 + 迎宾 | 每位客人的桌子 |
+     | 数量 | 只有 1 个 | 每个客户端 1 个 |
+     | 作用 | 只迎接新客人，不收发数据 | 和这一位客户端收发数据 |
+     | 怎么得到 | `socket`→`bind`→`listen` | `accept` |
+  3. **Step 1~4 建的是 listening socket，Step 5 `accept` 拿到 connection socket**：
+     ```c
+     int lfd = socket(...);          // Step 1：买一扇门
+     setsockopt(lfd, ...);           // Step 2：设置选项
+     bind(lfd, ...1234...);          // Step 3：挂门牌号
+     listen(lfd, SOMAXCONN);         // Step 4：开门营业
+     while (1) {
+         int cfd = accept(lfd, NULL, NULL);  // Step 5：领一位客人进来，给他一张桌子
+         read(cfd, ...); write(cfd, ...);
+         close(cfd);
+     }
+     ```
+     `lfd` 从不 read/write，真正收发数据的永远是 `cfd`。
+  4. **为什么要 accept**：内核自动建好连接放在门口排队，但程序手里没有这个连接的 fd，就没法 read/write；accept = 给你那个连接的 fd。**为什么不能直接用 lfd 说话**：客户端很多，挤在一个 fd 上分不清谁说的、回复给谁；每个 cfd 只对应一个客户端（记着两端地址）。
+  5. 检验题：3 个客户端都被 accept 后，server 里有 **4 个 socket**（1 listening + 3 connection）。
+  6. **「没啥用？」**——一半对：它不收发数据，但它是**唯一入口**，一直在干活：①占住端口 1234；②内核靠它完成握手；③握手完成的连接排在它的队列里；④accept 从它的队列取出变成 cfd。它从 server 启动开到退出，活得最久；关掉它就没有新客人能进来。
+- **结论**：listening socket 负责「接客」（占端口、让内核握手、排队交给 accept），connection socket 负责「服务」（收发数据）；server 永远是 1 个 lfd + 每客户端 1 个 cfd。
+- **关联**：Ch03 Step 1~5（书页 8~12）。思考题：`close(lfd)` 后，已连上的 3 个客户端还能通信吗？第 4 个新客户端会怎样？
+
+#### 2026-12-04 18:19 —— accept 队列到底是什么
+
+- **原始问题**：「你说的队列，到底是什么」。
+- **讲解过程**：
+  1. 全名 **accept 队列**，就是数据结构里的**队列（FIFO，先进先出）**。
+  2. **在哪**：内核内存里，挂在 listening socket 对象上，程序看不到，只能通过 accept 取。**装什么**：已完成三次握手、还没被 accept 的连接——每个都是**已经建好的 connection socket 对象，只是还没有 fd**。
+     ```
+     lfd=3 ──► listening socket（端口 1234）
+                 accept 队列：队头 → [A] → [B] → [C] ← 队尾
+                              accept 从队头取     新连接排到队尾
+     ```
+  3. 时间线：listen（空）→ A 连进来 `[A]` → B 连进来 `[A,B]` → accept 取出 A、分配 fd 4 → accept 取出 B、fd 5 → 再 accept 时队列空 → **卡住等待**，直到下一个客户端连进来。类比：取号排队，叫号 = accept。
+  4. backlog = 这个队列最多排几个。`ss -tnl` LISTEN 行：`Recv-Q` = 现在排几个，`Send-Q` = 最多几个。
+  5. 补充：Linux 内部还有一个「握手进行到一半」的 SYN 队列；我们说的队列都指握手已完成的 accept 队列。
+- **结论**：accept 队列 = listening socket 上的 FIFO，放着已建好但还没分配 fd 的连接；accept 从队头取一个并分配 fd，队空就阻塞等待。
+- **关联**：Ch03 Step 4~5（书页 11 附近）。
+
+#### 2026-12-04 18:19 —— 客户端 A 是怎么进来的：`connect()`
+
+- **原始问题**：「客户端 A 是怎么进来的？什么操作能让他进来」。
+- **讲解过程**：
+  1. 让 A 进来的操作是**客户端调用 `connect()`**。客户端只需两步：`socket()` + `connect(server 地址)`，不需要 bind/listen/accept。`nc 127.0.0.1 1234` 内部就是这两步。
+     ```c
+     int fd = socket(AF_INET, SOCK_STREAM, 0);
+     struct sockaddr_in addr = {0};
+     addr.sin_family = AF_INET;
+     addr.sin_port = htons(1234);
+     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // 127.0.0.1
+     connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+     ```
+  2. 两边时间线：客户端 `connect` → 双方内核三次握手 → 握手完成，连接 A 排进 lfd 的 accept 队列，**客户端 connect 返回成功** → 客户端 `write("hello")`，数据先存在连接 A 的接收缓冲区 → server `accept` 拿到 A（fd 4）→ `read(4)` 读到 hello。
+     - `connect` = 去敲门；**server 还没 accept，客户端 connect 就已经成功**（握手是内核做的）。
+     - 排队时发的数据**不会丢**，存在该连接自己的接收缓冲区里。
+  3. **客户端为什么不用 bind**：不需要固定端口（没人要来找它），connect 时内核自动分配临时端口（如 54321）。类比：server 要公布号码，你打出去的号码是什么无所谓。
+  4. 验证：`strace -e trace=socket,connect nc 127.0.0.1 1234`（看 nc 的 socket/connect 调用）；`ss -tn | grep 1234` 显示**两行**（客户端一端端口是随机的，server 一端是 1234）。
+- **结论**：客户端靠 `socket()` + `connect()` 进来；connect 触发内核握手，握手完成即返回，连接排进 server 的 accept 队列等着被取走。
+- **关联**：Ch03 TCP client 部分（书页 13 附近）。
+
+#### 2026-12-04 18:19 —— 为什么用 fd 指代内核资源；拿错 fd 不会崩溃
+
+- **原始问题**：用户总结「用 fd 是因为编程时要引用这个资源对象，但资源在内核里，不能披露，所以用 fd 指代」；跑完 `badfd.c` 后说「不会崩溃诶，所以这样会让系统运行下去，不会中途崩溃」。
+- **讲解过程**：
+  1. 用户总结 ✅。「不能披露」精确成三点：
+     - **安全**：不只是不告诉你，是**硬件禁止**——CPU 分用户态 / 内核态，用户态程序不能访问内核内存；给你指针的话，写错就可能改坏内核或别的程序。
+     - **可检查**：每次 syscall 内核先查**本进程的 fd 表**，号码不存在就拒绝；fd 表每个进程一份，你的 3 号和别人的 3 号无关，拿号码操作不了别人的资源。
+     - **统一**：文件、socket、管道、终端都是一个 int，都用 read/write/close。
+  2. 实验 `badfd.c`：`write(100, "hi\n", 3)` → 返回 -1，`perror` 打印 `write: Bad file descriptor`（errno = `EBADF`），程序继续，后面 `write(1, ...)` 正常输出。
+  3. 对比 `crash.c`：`int *p = (int *)100; *p = 1;` → `Segmentation fault`，程序当场被杀。
+     | | 拿错 fd | 用错指针 |
+     |---|---|---|
+     | 谁检查 | 内核查 fd 表 | CPU 发现越权访问内存 |
+     | 结果 | 返回 -1，程序继续 | 程序被系统杀掉 |
+     即使崩溃，也只是这个程序崩，操作系统和其他程序不受影响（用户态/内核态隔离）。
+  4. **代价：必须检查返回值**。不崩溃意味着不检查就会带着错误悄悄往下跑。规矩：**系统调用出错不崩溃，返回 -1 并设置 errno；检查返回值是程序员的责任**。所以书里到处是 `if (rv) { die("listen()"); }`。
+- **结论**：fd 是内核发的号码牌——安全（碰不到内核内存）、可检查（查 fd 表）、统一（一个 int 代表各种资源）；用错 fd 只会得到 -1 + errno，所以一定要检查返回值。
+- **关联**：Ch02 §2.3 Socket primitives（书页 5 附近）；Ch03 代码里的 `die()` 错误检查。思考题：`srv.c` 哪些调用没检查返回值？bind 失败却没检查会怎样？
+
+#### 2026-12-04 18:25 —— §3.3 TCP Client：为什么客户端没有 listening socket；为什么写 `ntohs`
+
+- **原始问题**：看教材 *3.3 Create a TCP Client* 代码截图（`socket` → `connect` → `write("hello")` → `read` → `close`），问：①TCP client 不也是一台电脑吗，为什么没有建立 listening socket 再建立 connection socket？②`addr.sin_port = ntohs(1234);` 为什么是从 n 到 h？不应该也是 hton 吗？
+- **用户卡在哪**：①把 server/client 理解成「机器」而不是「角色」；②书里转换函数的名字和意图方向相反。
+- **讲解过程**：
+  1. **server / client 是程序扮演的角色，跟机器无关**。listening socket 只有一个用途：**等别人来连我**。server 不知道谁、什么时候来，所以要开门守固定端口；client 是**主动去找别人**的一方，知道要去哪，也没人来找它 → 不需要门。电话类比：接电话的人要开通号码、开着铃声等（bind + listen），来电再接起（accept）；打电话的人直接拨号（connect）。
+  2. **客户端的 socket 直接变成 connection socket**：
+     | | 怎么得到 connection socket |
+     |---|---|
+     | server | `socket`→`bind`→`listen` 得 lfd，`accept(lfd)` **返回新的** fd |
+     | client | `socket` 得 fd，`connect(fd, ...)` 成功后**这个 fd 本身就是** connection socket |
+     客户端从头到尾只有一个 socket；connect 后有完整两端地址（自己 IP + 临时端口、server IP + 1234），和 server 的 cfd 是同一条连接的两端。
+  3. 同一台机器可以两种角色都做（之前 srv 和 nc 就在同一台机器上）；Redis server 机器上也可能有程序作为 client 去连别的服务。
+  4. **`ntohs` vs `htons`**：用户直觉对，**从意图上应该写 `htons`**（1234 是本机的数，要放进网络格式）。但书这样写不会出错，因为字节序转换**对称**：`htons(1234) == ntohs(1234)`（LE 机器上都是反转两个字节，内存 `04 D2`）。只是名字表达的方向不对，容易困惑 → **自己写用 `htons`/`htonl`**。
+  5. 补全可运行版本（书里 `die` 是自定义函数；`= {}` 在老 C 标准不一定能用，改成 `= {0}`）：
+     ```c
+     static void die(const char *msg) {
+         fprintf(stderr, "[%d] %s\n", errno, msg);
+         abort();
+     }
+     int main(void) {
+         int fd = socket(AF_INET, SOCK_STREAM, 0);
+         if (fd < 0) { die("socket()"); }
+         struct sockaddr_in addr = {0};
+         addr.sin_family = AF_INET;
+         addr.sin_port = htons(1234);
+         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // 127.0.0.1
+         if (connect(fd, (const struct sockaddr *)&addr, sizeof(addr))) { die("connect"); }
+         char msg[] = "hello";
+         write(fd, msg, strlen(msg));
+         char rbuf[64] = {0};
+         ssize_t n = read(fd, rbuf, sizeof(rbuf) - 1);   // 留 1 字节给 '\0'
+         if (n < 0) { die("read"); }
+         printf("server says: %s\n", rbuf);
+         close(fd);
+         return 0;
+     }
+     ```
+     头文件：`stdio.h stdlib.h string.h errno.h unistd.h arpa/inet.h sys/socket.h netinet/in.h`。运行：终端 1 `./srv`，终端 2 `gcc -Wall -g -o client client.c && ./client`。
+- **结论**：client 主动连接、没人来找它，所以不需要 listening socket，`connect` 后它唯一的 socket 就是 connection socket；书里的 `ntohs` 能用是因为转换对称，但按意图应写 `htons`。
+- **关联**：Ch03 §3.3 Create a TCP Client（书页 13 附近）；字节序见本章「Side note：字节序」。思考题：①srv 没运行时 client 哪一步失败、打印什么？②`read` 为什么传 `sizeof(rbuf) - 1`（`%s` 靠 `'\0'` 判断结尾）。
+
+---
+
+### Ch04 · Request-Response Protocol（请求-响应协议）
+
+#### 2026-12-03 —— 请求-响应协议与「为什么用 TCP」（书页 18）
+
+- **原始问题**：用户粘贴教材段落（无额外文字，意图是讲解）。
+- **讲解过程**：
+  1. request-response = 一问一答、成对出现（Redis / HTTP / 多数 RPC）。
+  2. 配对要求「不丢 + 不乱」：响应丢了配对不上；乱序则搞不清哪个响应对应哪个请求。
+  3. 所以大多用 TCP（重传 = 可靠、排序 = 有序）。UDP 两者皆无。
+  4. DNS 例外用 UDP：查询小、一次只问一个（不怕乱序）、丢了客户端自己重试、快。
+- **结论**：request-response 需要可靠 + 有序 → 用 TCP；DNS 因「小、单发、可重试」例外用 UDP。
+
+#### 2026-12-03 —— Packet vs. stream；「语义不兼容」；两条路（书页 18）
+
+- **原始问题**：用户问「如何理解 TCP and UDP are not only functionally different, their semantics are incompatible」。
+- **讲解过程**：
+  1. 语义(semantics) = 接口承诺的行为。TCP 的「发收」= 流（无边界、可靠有序）；UDP 的「发收」= 数据报（有边界、不可靠无序）。
+  2. 代码对比：两次 write 可能被对方 read 成任意块（TCP）；两次 sendto 对方收到两个完整数据报（UDP）。
+  3. 「功能不同」= 一个有可靠有序、一个没有；「语义不兼容」= 连「发消息」这个动作的含义都不同（有边界 vs 无边界），不能互换。
+  4. 两条路：给 TCP 补消息层（容易，就是切分规则）vs 给 UDP 补可靠有序（难，等于重写 TCP）。
+  5. 所以「TCP or UDP 是写网络程序第一个要决定的事」。
+- **结论**：TCP 流（无边界、可靠有序）vs UDP 数据报（有边界、不可靠无序），语义互相矛盾、不能互换；应用想要「可靠有序消息」，给 TCP 加消息层远比给 UDP 加可靠容易。
+
+#### 2026-12-04 —— Read/write：UDP message-based vs TCP byte-stream
+
+- **原始问题**：用户问「为什么 UDP 是 message-based？难道它不是 byte-stream 吗」。
+- **讲解过程**：
+  1. 「byte-stream」不是「传字节」，而是「边界被抹掉」；两者都传字节，区别在**边界留不留**。
+  2. UDP：一次 send = 一个 datagram，边界保留；TCP：send 追加进流、recv 从流取，边界消失。
+  3. UDP 为什么 message-based：UDP = IP + port，而 IP 是 packet-based，所以一次 send = 一个包 = 一个消息。
+  4. 代码对比：TCP send 两次、recv 任意切块；UDP sendto 两次、recvfrom 两个完整 datagram。
+- **结论**：message-based = 以完整 datagram 为单位、边界保留；byte-stream = 拼成流、边界抹掉。
+
+#### 2026-12-04 —— 为什么叫 message 不叫 packet；UDP 分片与 all-or-nothing
+
+- **原始问题**：①「那不应该叫 packet-based 吗」；②「UDP 会把多个 packet 一起打包发吗」；③「UDP 不可靠无序，datagram 分片后不一定能拿到原始数据」。
+- **讲解过程**：
+  1. 每层有自己单位词汇：frame(链路)/packet(IP)/datagram(UDP)/segment(TCP)/message(应用)；教材用 message 是**应用视角**。
+  2. **一次 send = 一个 datagram**（不合并不切分）；「多个 packet」是 IP 分片大 datagram 的结果，不是 UDP 打包。
+  3. UDP 是 **all-or-nothing**：全部分片到→拼回完整；丢一个分片→整条丢弃；绝不出现半个/残缺（IP 重组 + checksum 丢弃坏数据）。
+  4. 无序发生在 datagram **之间**（每条消息内部完整）。
+- **结论**：packet 是 IP 的词，UDP 单位是 datagram，应用视角是 message；UDP 要么完整到、要么整条丢，不会残缺。
+
+---
+
+### Ch09 · Data Serialization（序列化）
+
+#### 2026-12-03 —— 序列化与反序列化（书页 66）
+
+- **原始问题**：用户粘贴教材 *Data serialization* 段落（无额外文字，意图是让我讲解这段）。
+- **讲解过程**：
+  1. 核心：程序里是「对象」（字符串 / 结构体 / 列表），但网络只懂 0/1；发之前把对象翻译成字节（**序列化**），收到后再翻回对象（**反序列化**）。
+  2. 类比：**寄快递拆装玩具**——玩具拆成零件装箱（序列化），朋友开箱拼回玩具（反序列化）。
+  3. 为什么网络只懂 0/1：`int 25` 在内存就是几个字节，`"kun"` 就是三个字节，问题只在「用什么顺序 / 格式摆放」。
+  4. 双向且要约定同一格式：序列化 + 切分规则 = 应用层协议的两块拼图。
+  5. 为什么自己写：用 JSON/Protobuf 看不到字节怎么排，手动摆弄 bits/bytes 才练到底层功夫。
+- **关键代码**：手工打包 `uint32_t age` + 字符串（先写 4 字节长度、再写内容），逐字节移位写入，再反序列化拆回。
+- **坑（留印象）**：不同机器 int 的字节顺序可能不同（大端/小端），所以逐字节规定顺序，别直接 `memcpy(&age, ...)` 拷内存原样。
+- **结论**：序列化 = 对象→字节，反序列化 = 字节→对象；怎么排怎么拆要双方约定，自己写是在练字节级底层功夫。
+- **关联**：Ch09（书页 66）；与 Ch01 序列化概览、Ch02 应用层协议呼应。
+
+---
+
+### 附：C 语言前置知识（为 Ch09 补基础）
+
+#### 2026-12-03 —— 位运算符 `>>` `<<` 和掩码 `&`
+
+- **原始问题**：`age >> 0` 是什么？`>>` 啥意思？
+- **讲解过程**：
+  1. `>>` 右移、`<<` 左移：把二进制数整体右/左移 n 位，掉出边缘的位丢弃、空位补 0。
+  2. `>> n` ≈ ÷2ⁿ，`<< n` ≈ ×2ⁿ（类比十进制挪一位 = ÷10）。
+  3. `(x >> 8) & 0xff` = 先把这个字节挪到最低 8 位，再用掩码 `0xff`（`11111111`）只留最低 8 位——即「抠出第 n 个字节」。
+  4. 演示：`0x12345678` 逐字节抠出 `0x78 / 0x56 / 0x34 / 0x12`。
+- **结论**：`>> n` 右移 n 位（÷2ⁿ）、`<< n` 左移（×2ⁿ）；`(x >> 8) & 0xff` 是抠字节的标准套路。
+
+#### 2026-12-03 —— `memcpy` 与游标 `off`
+
+- **原始问题**：`memcpy(buf + off, name, len); off += len;` 是什么？
+- **讲解过程**：
+  1. `memcpy(dst, src, n)`：从 `src` 原样复制 n 字节到 `dst`。
+  2. `buf + off` = 指针算术，等于 `&buf[off]`；`buf` 退化为首元素地址。
+  3. `off` 是「游标 / 笔尖」，永远指向下一个该写的位置；`off += len` 写完后前进 len 格，避免覆盖。
+  4. 具体走一遍：age(4 字节)+len(4 字节)+内容(3 字节)，off 从 0→4→8→11。
+  5. 为什么用 `memcpy` 不用 `strcpy`：strcpy 遇 `\0` 停，memcpy 按字节数精确拷。
+- **结论**：buf 是字节格子，off 是游标；memcpy 拷到游标处，off 再前进。
+
+#### 2026-12-03 —— `len >> 24` 会改 `len` 吗？
+
+- **原始问题**：`len >> 24` 这个运算会对 `len` 本身进行更改吗？
+- **讲解过程**：
+  1. **不会**。`>>` `<<` `&` `+` 等运算符只「读」操作数、算出新值返回，不「写」。
+  2. 要改 `len` 得用赋值：`len = len >> 24` 或 `len >>= 24`（复合赋值），以及 `++` / `+=`。
+  3. 对比同一行 `buf[off++] = (len >> 24) & 0xff;`：`len` 没动，但 `off++` 改了 `off`。
+- **结论**：判断会不会改变量，看有没有赋值符号（`=` `+=` `>>=` `++` 等）。
+
+---
+
+### 附：Linux / 系统编程前置知识（fd 实操 / 重定向 / exec / 终端）
+
+#### 2026-12-03 —— fd 的日常例子与三个标准 fd（0/1/2）
+
+- **原始问题**：用户问「日常应用中有没有 fd 的例子」。
+- **讲解过程**：
+  1. 三个祖传 fd：0 = stdin（键盘）、1 = stdout（屏幕）、2 = stderr（屏幕）。
+  2. shell 重定向 `>`、`<`、`2>`、`2>&1` 就是在操作 fd 号码。
+  3. `/proc/self/fd` 能看；`Too many open files` 是 fd 用光；`open`/`socket` 返回的 3/4/5 是 fd。
+- **结论**：fd 无处不在——0/1/2 是标准三件套，重定向本质是「改号码指向哪」。
+
+#### 2026-12-03 —— fd 0 指代什么；`<` 是 `0<` 的简写
+
+- **原始问题**：用户问「0 是指键盘还是键盘输入的东西？`cat < input.txt` 里没看到 0」。
+- **讲解过程**：
+  1. fd 0 是「输入来源」的号码牌（默认指键盘/终端），不是键盘本身、也不是数据。
+  2. `<` 是 `0<` 的简写，`>` 是 `1>` 的简写；0/1 是默认目标所以可省。
+  3. `cat < file`：shell 先打开文件、把 fd 0 改指向文件，再跑 cat；cat 只读 fd 0，代码不用改。
+- **结论**：fd 0 = 输入来源的号码牌（默认键盘）；`<`=`0<`；重定向是 shell 先改 fd 再跑程序。
+
+#### 2026-12-03 —— shell 重定向规则
+
+- **原始问题**：用户问「重定向的符号是怎么样的规则」。
+- **讲解过程**：
+  1. 核心规则 `[数字][方向][目标]`：`>` 默认 fd1、`<` 默认 fd0；`>>` 追加；`2>` 写 fd2；`&> f` = stdout+stderr 都进 f。
+  2. `2>&1` 的 `&1` 指「fd1 指向的地方」而非名为 1 的文件；没有 `&` 的 `2>1` 会建一个叫 1 的文件。
+  3. 顺序重要：`cmd > f 2>&1` 对，`cmd 2>&1 > f` 错。
+  4. `|` 管道 = 把 stdout 接给下一个程序的 stdin（只传 fd1，不传 fd2）。
+- **结论**：`[数字][方向][目标]`；`&1` 是「fd1 指向处」；`|` 只传 fd1。
+
+#### 2026-12-03 —— fd 1 和 fd 2 为什么有两个、有没有 filter
+
+- **原始问题**：用户问「为什么屏幕有 1 和 2 两种、怎么区别」「fd 内部是不是有 filter」。
+- **讲解过程**：
+  1. fd1 和 fd2 是**两根独立的管子**，默认都接到屏幕（同一个终端设备）；没有 filter，是「无脑的管子」。
+  2. 「正常 vs 错误」的区别在「程序写哪个号码」（printf→fd1、perror→fd2），是程序员守约定，不是管子过滤。
+  3. 为什么分开：①可分开重定向 / 存日志；②管道只传 fd1，报错不会污染数据流。
+  4. demo：故意把报错写 fd1、正常写 fd2，重定向后证明 fd 不判断内容。
+- **结论**：fd1/fd2 无 filter，区别在「写哪个号码」；分两条管是为了能分开重定向 + 管道不污染。
+
+#### 2026-12-03 —— 怎么看到「打开描述」的内容（/proc + lsof）
+
+- **原始问题**：用户问「有没有办法直观看到打开描述对象里的内容」「能不能用 shell 命令看到」。
+- **讲解过程**：
+  1. `/proc/<pid>/fdinfo/<N>` 是打开描述的文本版：`pos`(位置)、`flags`(模式)、`mnt_id`；socket 还会多出 ino / 缓冲区等。
+  2. `/proc/<pid>/fd/<N>` 是 symlink，展示「指向哪个资源」（`-> /dev/pts/2`）。
+  3. `lsof -p <pid>` 更友好，SIZE/OFF 列就是 offset。
+  4. 纯 shell：`exec 3< a.txt` 开 fd、`dd bs=1 count=5 <&3` 精确读 5 字节推进 pos、`cat /proc/$$/fdinfo/3` 看变化。
+- **结论**：`/proc/<pid>/fdinfo/<N>` 直接看打开描述状态；`/proc/<pid>/fd/<N>` 看指向哪；`lsof` 是总览。
+
+#### 2026-12-03 —— symlink 与 /dev/pts（终端是输入 + 输出同一个设备）
+
+- **原始问题**：用户问「fd 里为什么存着一个目录、嵌套了呀」（看到 `-> /dev/pts/2`）；后又用 `cat /dev/pts/2` 观察到自读自写循环。
+- **讲解过程**：
+  1. `lrwx------` 开头的 `l` = symbolic link（符号链接 / 快捷方式），`-> /dev/pts/2` 是「指向」不是「嵌套」。
+  2. `/dev/pts/2` 是 SSH 会话的伪终端设备：既是输入（键盘）又是输出（屏幕），同一个设备。
+  3. `cat /dev/pts/2` 让 cat 直接读自己的终端：你打的字变成 cat 的输入（不是命令，所以 ls 没被执行），cat 又写回屏幕，于是每个字出现两次（终端回显 + cat 输出）；Ctrl+C 中断。
+- **结论**：symlink 的 `->` 是「指向」；终端是输入 + 输出同一个设备，`cat /dev/pts/2` 会自读自写出现「双写」。
+
+#### 2026-12-03 —— exec 是什么（两个 exec）
+
+- **原始问题**：用户问「exec 是什么？我记得很关键」。
+- **讲解过程**：
+  1. 两个 exec：shell 内置 `exec`（改 fd 或换 shell）vs C 系统调用 `exec()`（execl / execv / execve）。
+  2. C `exec()`：用新程序**替换当前进程**（PID 不变、代码全换），成功后原代码不再执行。
+  3. 经典组合 fork() + exec()：fork 复制子进程，子进程 exec 成目标程序——这是「一个程序启动另一个程序」的底层机制（shell 跑 ls 就这么来的）。
+- **结论**：shell exec 改 fd / 换 shell；C exec() 替换当前进程；fork+exec 是启动程序的根基。
+
+#### 2026-12-03 —— macOS 没有 /proc（Linux 专属）
+
+- **原始问题**：用户在 Mac 本地跑 `ls -l /proc/$$/fd` 报 No such file。
+- **讲解过程**：`/proc` 是 Linux 专属虚拟文件系统，macOS 没有；这些命令要 SSH 到远程 Ubuntu 跑；`uname -s` 输出 Darwin=Mac / Linux=Ubuntu；Mac 只有 `/dev/fd/`（功能弱，无 fdinfo）。
+- **结论**：`/proc` 只在 Linux 有，fd 相关命令去 Ubuntu 跑。
+
+#### 2026-12-04 17:29 —— Codespaces 里 `man socket.2` 报 No entry；man 章节
+
+- **原始问题**：教材说用 `man socket.2` 查 syscall；用户在 Codespaces 里 `man socket` 无输出，`man socket.2/.1/.7` 都报 `No entry for ... in the manual`，问为什么。
+- **用户卡在哪**：以为是命令写错，其实是环境里没有手册。
+- **讲解过程**：
+  1. 原因：Codespaces 是精简容器，通常①没装 `manpages`/`manpages-dev` 包，或②`/etc/dpkg/dpkg.cfg.d/excludes` 配置了 `path-exclude=/usr/share/man/*`，装了也被丢掉。
+  2. 通用写法是章节号在前：`man 2 socket`（`socket.2` 只有部分 man 实现支持）。
+  3. 诊断：`ls /usr/share/man/man2 | head`、`cat /etc/dpkg/dpkg.cfg.d/excludes`。
+  4. 修复：`sudo apt-get install -y man-db manpages manpages-dev`；若有 exclude 规则，先删规则再 `--reinstall`；或 `sudo unminimize`。
+  5. 结果：用户 `man 2 socket` 可以用了。
+  6. **man 章节**：1 = shell 命令；2 = 系统调用（请内核做事）；3 = C 库函数；7 = 概念/机制介绍。`socket(2)` 讲函数怎么调用，`socket(7)` 讲 socket 机制和选项。手册里看到 `名字(N)` 就是 `man N 名字`。
+  7. **怎么读 `man 2 socket`**：只看三块——SYNOPSIS（头文件 + 函数签名 `int socket(int domain, int type, int protocol);`）、DESCRIPTION 第一段 + 参数含义（`AF_INET` / `SOCK_STREAM` / `0`）、RETURN VALUE（成功返回 fd，失败 -1 + `errno`，用 `perror` 打印）。ERRORS/NOTES/HISTORY 先跳过。
+  8. 最小程序：`int fd = socket(AF_INET, SOCK_STREAM, 0); printf("fd = %d\n", fd);` → 打印 3（0/1/2 已被标准输入/输出/错误占用）。
+- **结论**：容器默认不带手册，装 `manpages-dev` 即可；用 `man 2 xxx` 查系统调用，`man 7 xxx` 查概念与选项。
+- **关联**：Ch03 开头（书页 8 附近）关于 man 的说明。
+
+---
+
+## 三、费曼记录
+
+（开启费曼学习模式后，记录用户讲得好的地方和讲不清楚的地方。）
