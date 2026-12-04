@@ -1,42 +1,83 @@
 {
-  "updated": "2026-11-26",
-  "totalChats": 1,
+  "updated": "2026-12-04",
+  "totalChats": 2,
   "headline": {
-    "en": "I use Claude as a structured AI tutor: I ask 'why' rather than for answers, paste my own buggy code, and have it maintain a mistake log and weak-point list. This helped me work through 81 Q&As and 65 logged mistakes while studying Python, data structures, algorithms, and OOP on LeetCode.",
-    "zh": "我把 Claude 当作结构化 AI 导师：不问答案只问“为什么”，粘贴自己的 bug 代码，并让它维护错题本和薄弱点清单。它帮我完成了 81 次问答、记录了 65 个错误，同时学习 Python、数据结构与算法、OOP 和 LeetCode。",
-    "de": "Ich nutze Claude als strukturierten KI-Tutor: Ich frage nach dem 'Warum' statt nach Antworten, füge meinen eigenen fehlerhaften Code ein und lasse ein Fehlerprotokoll und eine Schwachstellenliste führen. Es half mir, 81 Fragen zu bearbeiten und 65 Fehler zu protokollieren, während ich Python, Datenstrukturen, Algorithmen und OOP auf LeetCode lernte."
+    "en": "I use an AI tutor with strict rules set in AGENTS.md: explain the intuition first, give only the shortest code that compiles, guide with questions, and log every question and mistake. It has helped me relearn networking and Linux basics while building my own Redis from scratch in C/C++, and study Python, data structures, and algorithms with a structured mistake notebook.",
+    "zh": "我在 AGENTS.md 中为 AI 导师设了严格规则：先讲直觉、只给最短可编译代码、用问题引导、记录每个问题和错误。它帮我通过从零构建自己的 Redis（C/C++）重学网络与 Linux 基础，也用结构化错题本学习 Python、数据结构与算法。",
+    "de": "Ich nutze einen KI-Tutor mit strengen Regeln in AGENTS.md: erst die Intuition erklären, nur den kürzesten kompilierbaren Code geben, mit Fragen anleiten und jede Frage/jeden Fehler protokollieren. Das hat mir geholfen, beim Bau eines eigenen Redis von Grund auf in C/C++ Netzwerk- und Linux-Grundlagen neu zu lernen und Python, Datenstrukturen und Algorithmen mit einem strukturierten Fehlerheft zu üben."
   },
   "learned": [
     {
-      "en": "I learned Python's assignment semantics more deeply: b = a moves a name label, shallow copy creates a new container with shared elements, and list * n copies references, not objects.",
-      "zh": "我更深入地理解了 Python 的赋值语义：b = a 只是移动名字标签，浅拷贝会创建新容器但共享元素，而 list * n 复制的是引用而不是对象。",
-      "de": "Ich habe die Zuweisungssemantik von Python besser verstanden: b = a verschiebt nur ein Namensschild, eine flache Kopie erzeugt einen neuen Container mit geteilten Elementen, und list * n kopiert Referenzen statt Objekte."
+      "en": "I learned to treat a dynamic array as three fields—heap pointer, used length, and capacity—and that doubling capacity on overflow keeps append amortized O(1).",
+      "zh": "我学到动态数组由堆指针、已用长度和总容量三个字段组成，溢出时翻倍扩容可让追加均摊 O(1)。",
+      "de": "Ich habe gelernt, ein dynamisches Array als drei Felder zu sehen – Heap-Zeiger, genutzte Länge und Kapazität – und dass eine Verdopplung der Kapazität beim Überlauf append amortisiert O(1) hält."
     },
     {
-      "en": "I learned to detect and fix off-by-one errors by keeping track of whether ranges are closed or half-open, and where a pointer stops after a while loop.",
-      "zh": "我学会了通过区分闭区间和左闭右开区间、跟踪 while 退出后指针停在哪里，来排查和修复 off-by-one 错误。",
-      "de": "Ich habe gelernt, Off-by-one-Fehler zu erkennen und zu beheben, indem ich darauf achte, ob Intervalle geschlossen oder halboffen sind und wo ein Zeiger nach einer While-Schleife stoppt."
+      "en": "I learned why capacity matters for both safety and performance: without it, appending either overflows the buffer or must reallocate and copy on every single append.",
+      "zh": "我学到容量同时关乎安全与性能：没有容量，追加不是越界溢出，就是每次都要重新分配并复制全部数据。",
+      "de": "Ich habe gelernt, warum Kapazität sowohl für Sicherheit als auch Leistung wichtig ist: Ohne sie läuft das Anhängen entweder über den Puffer oder muss bei jedem einzelnen Anhängen neu allozieren und kopieren."
     },
     {
-      "en": "I learned to maintain a mistake log and a weak-point list, and to revisit recurring mistakes such as missing self., missing parentheses, and using Optional(...) instead of Optional[...] until they disappear.",
-      "zh": "我学会了维护错题本和薄弱点清单，并反复回看反复出现的错误，例如漏掉 self.、漏掉括号、以及把 Optional[...] 写成 Optional(...)，直到不再犯。",
-      "de": "Ich habe gelernt, ein Fehlerprotokoll und eine Schwachstellenliste zu führen und wiederkehrende Fehler wie fehlendes self., fehlende Klammern und Optional(...) statt Optional[...] zu wiederholen, bis sie verschwinden."
+      "en": "I learned to set up a strict AI tutor contract in AGENTS.md: intuition first, shortest code that compiles, guide me with questions, and one shared notebook for every Q&A and mistake.",
+      "zh": "我学会在 AGENTS.md 中设定严格 AI 导师规则：先讲直觉、只给最短可编译代码、用问题引导，并用同一个共享笔记记录所有问答和错误。",
+      "de": "Ich habe gelernt, in AGENTS.md einen strengen KI-Tutor-Vertrag einzurichten: erst Intuition, nur kürzester kompilierbarer Code, mit Fragen anleiten und ein gemeinsames Notizbuch für alle Fragen und Fehler."
     },
     {
-      "en": "I learned to analyze LeetCode problems by technique and data structure—prefix sums, difference arrays, two-pointers, sliding windows, monotonic stacks/queues, binary search, binary trees, DFS/BFS, union-find, and dynamic programming—instead of memorizing individual solutions.",
-      "zh": "我学会了按技巧和数据结构分析 LeetCode 题目——前缀和、差分数组、双指针、滑动窗口、单调栈/队列、二分查找、二叉树、DFS/BFS、并查集和动态规划——而不是死记单个题解。",
-      "de": "Ich habe gelernt, LeetCode-Aufgaben nach Technik und Datenstruktur zu analysieren – Präfixsummen, Differenz-Arrays, Zwei-Zeiger-Technik, Sliding Windows, monotone Stapel/Warteschlangen, binäre Suche, Binärbäume, DFS/BFS, Union-Find und dynamische Programmierung – statt einzelne Lösungen auswendig zu lernen."
+      "en": "I learned that Python assignment moves a name tag rather than copying data, shallow copy is a new container sharing elements, and list * n copies references, not objects.",
+      "zh": "我学到 Python 赋值是移动名字标签而不是复制数据，浅拷贝是新容器共享元素，list * n 复制的是引用而不是对象。",
+      "de": "Ich habe gelernt, dass eine Python-Zuweisung ein Namensschild verschiebt statt Daten zu kopieren, eine flache Kopie ein neuer Container mit gemeinsam genutzten Elementen ist und list * n Referenzen statt Objekte kopiert."
     },
     {
-      "en": "I learned to avoid silently switching to other-language habits such as ++, and to verify pasted conditions and boundary directions so loops always make progress.",
-      "zh": "我学会了避免不自觉使用其他语言的写法（如 ++），并在复制粘贴条件或边界方向时核对清楚，确保循环一定能推进。",
-      "de": "Ich habe gelernt, nicht unbewusst Schreibweisen aus anderen Sprachen wie ++ zu verwenden und kopierte Bedingungen und Grenzrichtungen zu überprüfen, damit Schleifen immer Fortschritt machen."
+      "en": "I learned to track recurring mistakes explicitly—off-by-one boundaries, missing self or parentheses, and Optional(X) instead of Optional[X]—so I can review the highest-priority ones first.",
+      "zh": "我学会显式追踪重复错误：边界 off-by-one、漏写 self 或括号、把 Optional[X] 写成 Optional(X)，以便优先复习最高频的错误。",
+      "de": "Ich habe gelernt, wiederkehrende Fehler explizit festzuhalten – Off-by-one-Grenzen, fehlendes self oder fehlende Klammern und Optional(X) statt Optional[X] –, damit ich die wichtigsten zuerst wiederholen kann."
     }
   ],
   "tools": {
+    "Codex": 1,
     "Claude": 1
   },
   "topics": [
+    {
+      "name": {
+        "en": "Redis",
+        "zh": "Redis",
+        "de": "Redis"
+      },
+      "count": 1
+    },
+    {
+      "name": {
+        "en": "Computer networking",
+        "zh": "计算机网络",
+        "de": "Computernetze"
+      },
+      "count": 1
+    },
+    {
+      "name": {
+        "en": "Linux system programming",
+        "zh": "Linux 系统编程",
+        "de": "Linux-Systemprogrammierung"
+      },
+      "count": 1
+    },
+    {
+      "name": {
+        "en": "C",
+        "zh": "C 语言",
+        "de": "C"
+      },
+      "count": 1
+    },
+    {
+      "name": {
+        "en": "Sockets",
+        "zh": "套接字",
+        "de": "Sockets"
+      },
+      "count": 1
+    },
     {
       "name": {
         "en": "Python",
@@ -56,21 +97,23 @@
     {
       "name": {
         "en": "LeetCode",
-        "zh": "LeetCode",
+        "zh": "LeetCode（力扣）",
         "de": "LeetCode"
-      },
-      "count": 1
-    },
-    {
-      "name": {
-        "en": "OOP",
-        "zh": "面向对象编程",
-        "de": "Objektorientierte Programmierung"
       },
       "count": 1
     }
   ],
   "recent": [
+    {
+      "date": "2026-12-04",
+      "tool": "Codex",
+      "title": {
+        "en": "Building my own Redis from scratch with an AI tutor (42 Q&As, networking & Linux basics)",
+        "zh": "和 AI 导师一起从零手写 Redis（42 条问答，网络与 Linux 系统编程基础）",
+        "de": "Mit einem KI-Tutor ein eigenes Redis bauen (42 Fragen, Netzwerk & Linux-Grundlagen)"
+      },
+      "path": "chats/2026-12-04-build-your-own-redis-study-notes.md"
+    },
     {
       "date": "2026-11-23",
       "tool": "Claude",
